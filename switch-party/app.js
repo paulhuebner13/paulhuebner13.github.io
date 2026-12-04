@@ -73,9 +73,36 @@ function tracker(){
   const hues=ids.map(hexFor);
   const border=!r?'':hues.length>1?`border-color:transparent;background:conic-gradient(${hues.map((c,j)=>`${c} ${j*100/hues.length}% ${(j+1)*100/hues.length}%`).join(',')})`:`border-color:${hues[0]||'transparent'}`;
   const winnerNames=ids.map(id=>player(id)?.name).filter(Boolean).join(' & ');
-  return `<div title="${esc(g?.name||id)}${r?' — Winner(s): '+esc(winnerNames):''}"><div class="tracker-icon ${r?'finished':''}" style="${border}">${img(g)}</div><div class="tracker-label">${i+1}</div></div>`;
+  return r
+   ? `<div class="history-pending" title="${esc(g?.name||id)}: ${esc(winnerNames)}"><div class="tracker-icon finished" style="${border}">${img(g)}</div><div class="tracker-label">${i+1}</div></div>`
+   : `<div class="history-pending" title="${esc(g?.name||id)} (current game)"><div class="tracker-icon" style="${border}">${img(g)}</div><div class="tracker-label">${i+1}</div></div>`;
  }).join('')}</div>`
 }
+// Whole-olympiad point matrix. Rows are games; columns are players.
+// A snapshot is saved with each completed/ended tournament so old results remain viewable.
+function olympiadTable(record){
+ const persons=record.players||[];
+ const games=record.sequence||[];
+ const rounds=record.rounds||[];
+ const sums=Object.fromEntries(persons.map(p=>[p.id,0]));
+ const rows=games.slice(0,rounds.length).map((id,i)=>{
+  const r=rounds[i],pts=r.points||{};
+  for(const p of persons)sums[p.id]+=(Number(pts[p.id])||0);
+  const g=game(id);
+  return `<tr><th scope="row"><div class="olympiad-game">${img(g)}<span>${i+1}. ${esc(g?.name||id)}</span></div></th>${persons.map(p=>`<td class="olympiad-value ${(Number(pts[p.id])||0)>0?'earned':''}" style="--player-accent:${COLORS[p.color]||'#7b9ac8'}">${formatPoints(Number(pts[p.id])||0)}</td>`).join('')}</tr>`;
+ });
+ const sorted=[...persons].sort((a,b)=>sums[b.id]-sums[a.id]||persons.indexOf(a)-persons.indexOf(b));
+ const all=Object.values(sums).reduce((a,b)=>a+b,0);
+ return `<div class="olympiad-scroll"><table class="olympiad-table"><thead><tr><th scope="col">GAME</th>${persons.map(p=>`<th scope="col"><span class="olympiad-player" style="--player-accent:${COLORS[p.color]||'#7b9ac8'}">${esc(p.name)}</span></th>`).join('')}</tr></thead><tbody>${rows.join('')||`<tr><td colspan="${persons.length+1}" class="olympiad-empty">No games played yet</td></tr>`}</tbody><tfoot><tr><th scope="row">TOTAL</th>${persons.map(p=>`<td>${formatPoints(sums[p.id])}</td>`).join('')}</tr></tfoot></table></div><div class="olympiad-summary">${sorted.map((p,i)=>`<span><b>${i+1}. ${esc(p.name)}</b> · ${formatPoints(sums[p.id])} pts</span>`).join('')}<span>${formatPoints(all)} total points awarded</span></div>`;
+}
+function showOlympiad(record,title){
+ document.getElementById('olympiad-modal')?.remove();
+ const root=document.createElement('div');root.className='history-modal';root.id='olympiad-modal';
+ root.innerHTML=`<div class="history-modal-backdrop" data-dismiss-history></div><section class="history-modal-card olympiad-modal-card" role="dialog" aria-modal="true" aria-label="Tournament scoreboard"><div class="history-modal-head"><span>TOURNAMENT RESULTS</span><button type="button" class="history-modal-close" data-dismiss-history aria-label="Close">×</button></div><h2 class="olympiad-title">${esc(title)}</h2>${record?.rounds?olympiadTable(record):'<p class="olympiad-empty">Detailed results were not saved for this older tournament. Future tournaments will include the full scoreboard.</p>'}<button type="button" class="btn secondary full" data-dismiss-history>Close</button></section>`;
+ $('app').appendChild(root);
+ root.querySelector('.history-modal-close')?.focus();
+}
+function currentOlympiad(){showOlympiad({players:s.players,sequence:s.sequence,rounds:s.rounds},'Current tournament')}
 function leaderboard(){const pts=totals();return `<div class="between"><div class="subhead" style="margin:0">Standings</div><span class="muted small">Live points</span></div><div class="leaderboard" style="--players:${s.count}">${leaders().map((p,i)=>`<div class="score-card"><div class="score-color" style="background:${COLORS[p.color]}"></div><div class="score-name">${i+1}. ${esc(p.name)}</div><div class="score-points">${formatPoints(pts[p.id])}</div><div class="score-rank">POINTS</div></div>`).join('')}</div>`}
 function startingOrder(){
  const pts=totals();
@@ -120,24 +147,24 @@ function activeScreen(){
  const idx=s.rounds.length;if(idx>=s.sequence.length){finishScreen();return}
  const g=game(s.sequence[idx]),m=ensureMatch(),base=fullPoints(idx);
  const title=m.mode==='ranking'?'Enter finishing positions':m.mode==='team'?'Choose the winning team':m.mode==='roundrobin'?'Enter match winners':'Choose the two match winners';
- shell(`<section class="surface">${tracker()}<hr class="divider">${leaderboard()}<hr class="divider">
+ shell(`<section class="surface">${tracker()}<div class="olympiad-open">${btn('▦ Full tournament scoreboard','olympiad','secondary full')}</div><hr class="divider">${leaderboard()}<hr class="divider">
  <div class="between"><div class="eyebrow">NOW PLAYING · GAME ${idx+1} OF ${s.sequence.length}</div><span class="chip">ROUND ${idx+1}</span></div>
  <div class="current-game"><span class="now-playing-marker">NOW PLAYING</span>${img(g)}<div><div class="muted small">CURRENT GAME</div><h2>${esc(g?.name||'Game')}</h2><div class="points-callout">${base} POINT${base===1?'':'S'}</div></div></div>
  ${startingOrder()}<div class="subhead">${title}</div>
  ${m.mode==='ranking'?`<p class="small" style="margin-top:3px">Select players in finishing order. To share a position, tap “Tie with previous”. The last player is assigned automatically.</p><div class="rank-list">${Array.from({length:s.count},(_,i)=>rankEntry(i)).join('')}</div>`:specialInput(m,idx)}
  <div class="buttonrow">${btn('✓ Finish game','finish','full')}${m.mode==='ranking'?btn('Reset selections','reset-picks','secondary flex'):''}${s.rounds.length?btn('↶ Undo last result','undo','ghost flex'):''}</div>
- <div class="exit-row">${btn('End tournament','end-tournament','danger smallbtn')}</div></section>`,'PLAYING')
+ <div class="olympiad-open">${btn('▦ Full tournament scoreboard','olympiad','secondary full')}</div><div class="exit-row">${btn('End tournament','end-tournament','danger smallbtn')}</div></section>`,'PLAYING')
 }
 function roundWinners(r){return (r.winners||[r.ranking?.[0]]).filter(Boolean).map(id=>player(id)?.name).filter(Boolean)}
-function finishScreen(){const pts=totals(),list=leaders(),top=pts[list[0].id],champs=list.filter(p=>pts[p.id]===top);shell(`<section class="surface"><div class="champion"><div class="trophy">🏆</div><div class="eyebrow">Tournament completed</div><h1>${champs.length>1?'It’s a tie!':'Champion!'}</h1><div class="winnername">${champs.map(p=>esc(p.name)).join(' & ')}</div><p>${s.rounds.length} games played</p></div>${tracker()}<hr class="divider">${leaderboard()}<div class="subhead">Results by game</div>${s.rounds.map((r,i)=>`<div class="history-row"><div><strong>${i+1}. ${esc(game(s.sequence[i])?.name||'Game')}</strong><br><small>Winner${roundWinners(r).length>1?'s':''}: ${esc(roundWinners(r).join(' & '))}</small></div><span class="dot" style="background:${hexFor(r.winners?.[0]||r.ranking?.[0])}"></span></div>`).join('')}<div class="buttonrow" style="margin-top:22px">${btn('↶ Undo final game','undo','secondary flex')}${btn('＋ New tournament','new','flex')}${btn('⌂ Home','home','ghost flex')}</div></section>`,'FINISHED')}
-function historyScreen(){shell(`<section class="surface"><h2>Past tournaments</h2>${s.history.length?s.history.map(h=>`<div class="history-row"><div><strong>${esc(h.winners.join(' & '))}</strong><br><small>${esc(h.date)} · ${h.games} games · ${h.players} players${h.status==='ended early'?' · ended early':''}</small></div>🏆</div>`).join(''):'<p>No completed tournaments archived yet.</p>'}<div class="buttonrow">${btn('← Home','home','secondary')}${btn('Clear history','clear-history','danger')}</div></section>`,'HISTORY')}
+function finishScreen(){const pts=totals(),list=leaders(),top=pts[list[0].id],champs=list.filter(p=>pts[p.id]===top);shell(`<section class="surface"><div class="champion"><div class="trophy">🏆</div><div class="eyebrow">Tournament completed</div><h1>${champs.length>1?'It’s a tie!':'Champion!'}</h1><div class="winnername">${champs.map(p=>esc(p.name)).join(' & ')}</div><p>${s.rounds.length} games played</p></div>${tracker()}<div class="olympiad-open">${btn('▦ Full tournament scoreboard','olympiad','secondary full')}</div><hr class="divider">${leaderboard()}<div class="subhead">Results by game</div>${s.rounds.map((r,i)=>`<div class="history-row"><div><strong>${i+1}. ${esc(game(s.sequence[i])?.name||'Game')}</strong><br><small>Winner${roundWinners(r).length>1?'s':''}: ${esc(roundWinners(r).join(' & '))}</small></div><span class="dot" style="background:${hexFor(r.winners?.[0]||r.ranking?.[0])}"></span></div>`).join('')}<div class="buttonrow" style="margin-top:22px">${btn('↶ Undo final game','undo','secondary flex')}${btn('＋ New tournament','new','flex')}${btn('⌂ Home','home','ghost flex')}</div></section>`,'FINISHED')}
+function historyScreen(){shell(`<section class="surface"><h2>Past tournaments</h2><p class="small">Tap a tournament to see all games and every player's points in one table.</p>${s.history.length?s.history.map((h,i)=>`<button type="button" class="history-row olympiad-history-entry" data-tournament="${i}"><span><strong>${esc((h.winners||[]).join(' & '))||'Tournament'}</strong><br><small>${esc(h.date)} · ${h.games} games · ${h.players?.length||h.players} players${h.status==='ended early'?' · ended early':''}</small></span><span aria-hidden="true">▦ ›</span></button>`).join(''):'<p>No completed tournaments archived yet.</p>'}<div class="buttonrow">${btn('← Home','home','secondary')}${btn('Clear history','clear-history','danger')}</div></section>`,'HISTORY')}
 function render(){if(s.screen==='home')home();else if(s.screen==='players')playersScreen();else if(s.screen==='games')gamesScreen();else if(s.screen==='rules')rulesScreen();else if(s.screen==='playing')activeScreen();else if(s.screen==='finished')finishScreen();else if(s.screen==='history')historyScreen();else toHome()}
 function validNames(){const a=s.players.map(p=>p.name.trim());return a.every(Boolean)&&new Set(a.map(x=>x.toLocaleLowerCase())).size===a.length}
 function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 function archiveTournament(status){
  if(!s.rounds.length)return;
  const pts=totals(),max=Math.max(...Object.values(pts));
- s.history.unshift({date:new Date().toLocaleDateString('en-GB'),winners:s.players.filter(p=>pts[p.id]===max).map(p=>p.name),players:s.count,games:s.rounds.length,status});
+ s.history.unshift({date:new Date().toLocaleDateString('en-GB'),winners:s.players.filter(p=>pts[p.id]===max).map(p=>p.name),players:s.count,games:s.rounds.length,status,scoreboard:{players:structuredClone(s.players),sequence:[...s.sequence.slice(0,s.rounds.length)],rounds:structuredClone(s.rounds)}});
  s.history=s.history.slice(0,100);
 }
 function finishGame(){
@@ -185,7 +212,9 @@ function undo(){
 }
 $('app').addEventListener('input',e=>{if(e.target.id==='player-name'){s.players[s.playerStep].name=e.target.value;save()}});
 $('app').addEventListener('change',e=>{const t=e.target;if(t.name==='order'||t.name==='scoring'){s[t.name]=t.value;render()}});
-$('app').addEventListener('click',e=>{const target=e.target.closest('button');if(!target||target.disabled)return;
+$('app').addEventListener('click',e=>{if(e.target.matches('.history-modal-backdrop')){document.getElementById('history-detail-modal')?.remove();return}const target=e.target.closest('button');if(!target||target.disabled)return;
+if(target.hasAttribute('data-dismiss-history')){document.getElementById('history-detail-modal')?.remove();return}
+if(target.dataset.tournament!==undefined){const h=s.history[Number(target.dataset.tournament)];if(h)showOlympiad(h.scoreboard,`${h.date} · ${h.games} games`);return}
 if(target.dataset.count){const n=Number(target.dataset.count);s.count=n;s.players=makePlayers(n);s.playerStep=0;s.selected=[];render();return}
 if(target.dataset.color!==undefined){const color=Number(target.dataset.color);if(s.players.some((p,i)=>i!==s.playerStep&&(i<s.playerStep||Boolean(p.name.trim()))&&p.color===color))return;s.players[s.playerStep].color=color;render();return}
 if(target.dataset.game){const id=target.dataset.game;s.selected=s.selected.includes(id)?s.selected.filter(x=>x!==id):[...s.selected,id];render();return}
@@ -206,7 +235,7 @@ case 'select-all':{const valid=G.filter(g=>g.players.includes(s.count)).map(g=>g
 case 'to-rules':if(!s.selected.length)return alert('Select at least one game.');s.screen='rules';render();break;
 case 'back-games':s.screen='games';render();break;
 case 'start':if(!s.selected.length)return; s.sequence=s.order==='random'?shuffle([...s.selected]):[...s.selected];s.rounds=[];s.picks=[];s.ties=[];s.match=null;s.screen='playing';render();break;
-case 'end-tournament':endTournament();break;case 'reset-picks':s.picks=[];s.ties=[];render();break;case 'finish':finishGame();break;case 'undo':undo();break;
+case 'olympiad':currentOlympiad();break;case 'end-tournament':endTournament();break;case 'reset-picks':s.picks=[];s.ties=[];render();break;case 'finish':finishGame();break;case 'undo':undo();break;
 case 'clear-history':if(confirm('Permanently remove the past tournament history?')){s.history=[];render()}break;default:break}
 });
 render();
