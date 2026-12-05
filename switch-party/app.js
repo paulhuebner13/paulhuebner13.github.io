@@ -207,12 +207,13 @@ function showOlympiad(record,title){
  $('app').appendChild(root);
  root.querySelector('.history-modal-close')?.focus();
 }
+document.addEventListener('keydown',e=>{if(e.key==='Escape'){document.getElementById('olympiad-modal')?.remove();document.getElementById('history-detail-modal')?.remove()}});
 function currentOlympiad(){showOlympiad({players:s.players,sequence:s.sequence,rounds:s.rounds},'Current tournament')}
 function leaderboard(){const pts=totals();return `<div class="between"><div class="subhead" style="margin:0">Standings</div><span class="muted small">Live points</span></div><div class="leaderboard" style="--players:${s.count}">${leaders().map((p,i)=>`<div class="score-card"><div class="score-color" style="background:${COLORS[p.color]}"></div><div class="score-name">${i+1}. ${esc(p.name)}</div><div class="score-points">${formatPoints(pts[p.id])}</div><div class="score-rank">POINTS</div></div>`).join('')}</div>`}
 function startingOrder(){
  const pts=totals();
- // Lowest score starts, highest score goes last. Ties keep player entry order.
- const order=[...s.players].sort((a,b)=>pts[a.id]-pts[b.id]||s.players.indexOf(a)-s.players.indexOf(b));
+ // Highest score starts, lowest score goes last. Ties keep player entry order.
+ const order=[...s.players].sort((a,b)=>pts[b.id]-pts[a.id]||s.players.indexOf(a)-s.players.indexOf(b));
  return `<div class="starting-order"><div class="subhead">Starting order</div><div class="starting-order-list">${order.map((p,i)=>`<div class="starting-order-player"><span class="starting-number">${i+1}</span>${circle(p)}<span>${esc(p.name)}</span></div>`).join('')}</div></div>`;
 }
 function rankEntry(position){
@@ -329,8 +330,15 @@ $('app').addEventListener('input',e=>{
  }
 });
 $('app').addEventListener('change',e=>{const t=e.target;if(t.name==='order'||t.name==='scoring'||t.name==='bracket'){s[t.name]=t.value;render()}});
-$('app').addEventListener('click',e=>{if(e.target.matches('.history-modal-backdrop')){document.getElementById('history-detail-modal')?.remove();return}const target=e.target.closest('button');if(!target||target.disabled)return;
-if(target.hasAttribute('data-dismiss-history')){document.getElementById('history-detail-modal')?.remove();return}
+$('app').addEventListener('click',e=>{
+ // A click on a close icon, Close button or dimmed overlay dismisses the scoreboard.
+ // Do not assume the former history-detail-modal ID: current scoreboard uses olympiad-modal.
+ if(e.target.closest('[data-dismiss-history]')){
+  document.getElementById('olympiad-modal')?.remove();
+  document.getElementById('history-detail-modal')?.remove();
+  return;
+ }
+ const target=e.target.closest('button');if(!target||target.disabled)return;
 if(target.dataset.tournament!==undefined){const h=s.history[Number(target.dataset.tournament)];if(h)showOlympiad(h.scoreboard,`${h.date} · ${h.games} games`);return}
 if(target.dataset.count){const n=Number(target.dataset.count);s.count=n;s.players=makePlayers(n);s.playerStep=0;s.selected=[];render();return}
 if(target.dataset.color!==undefined){const color=Number(target.dataset.color);if(s.players.some((p,i)=>i!==s.playerStep&&(i<s.playerStep||Boolean(p.name.trim()))&&p.color===color))return;s.players[s.playerStep].color=color;render();return}
