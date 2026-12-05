@@ -92,3 +92,14 @@
 .olympiad-summary span{padding:8px 11px;background:#314059;border-radius:10px}
 .olympiad-empty{color:#b4c7df;padding:16px;text-align:center}
 @media(max-width:520px){.olympiad-table th,.olympiad-table td{padding:9px 7px}.olympiad-table th:first-child{min-width:120px}.olympiad-game img{width:28px;height:28px}}
+
+/* v1.9: tournament format and ascending points settings */
+.rule-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;padding:14px;margin:10px 0;background:#263852;border:1px solid #536a85;border-radius:12px}
+.rule-fields label{font-size:12px;font-weight:800;color:#d4e5f4;display:flex;flex-direction:column;gap:8px}
+.rule-fields .input{width:100%;min-width:0;box-sizing:border-box}
+@media(max-width:370px){.rule-fields{grid-template-columns:1fr}}
+
+/* v2.0: compact full-width ascending-factor slider */
+.rule-fields{grid-template-columns:1fr}
+.rule-fields input[type="range"]{width:100%;margin:12px 0 8px;accent-color:#70dce8;cursor:pointer}
+.rule-fields #factor-value{color:#8ce4ea;font-size:15px}

@@ -3,7 +3,7 @@ const $=id=>document.getElementById(id), G=window.SWITCH_GAMES||[];
 const COLORS=['#F18A9C','#F3B369','#F4D65F','#79D9A0','#62CDDA','#7EA9F5','#B28AF2','#E888C9'];
 const KEY='switch-party-tournament-v1';
 const makePlayers=n=>Array.from({length:n},(_,i)=>({id:'p'+i,name:'',color:i%COLORS.length}));
-const defaults=()=>({screen:'home',count:2,playerStep:0,players:makePlayers(2),selected:[],order:'random',scoring:'fixed',sequence:[],rounds:[],picks:[],ties:[],match:null,history:[]});
+const defaults=()=>({screen:'home',count:2,playerStep:0,players:makePlayers(2),selected:[],order:'random',scoring:'fixed',bracket:'single',startPoints:12,stepPoints:null,increaseFraction:'1/2',sequence:[],rounds:[],picks:[],ties:[],match:null,history:[]});
 let s=defaults();
 try{const raw=JSON.parse(localStorage.getItem(KEY));if(raw&&typeof raw==='object'&&Array.isArray(raw.players)&&Array.isArray(raw.history))s={...defaults(),...raw};}catch{}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(s))}catch(e){console.warn('Cannot save local data',e)}};
@@ -11,19 +11,41 @@ const esc=x=>String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'
 const hexFor=id=>COLORS[s.players.find(p=>p.id===id)?.color??0];
 const player=id=>s.players.find(p=>p.id===id);
 const game=id=>G.find(g=>g.id===id);
-const factor=index=>(s.scoring==='ascending'?(index+1):1);
-const posPoints=(rank,index)=>(s.count-1-rank)*factor(index);
-const formatPoints=n=>Number(n.toFixed(4)).toLocaleString('en-US',{maximumFractionDigits:2});
-// A tie is recorded by the 0-based position that shares the preceding rank.
+// Ascending winner rewards start at 12 and grow LINEARLY (not compounded).
+// E.g. 1/2 -> 12, 18, 24; 1 -> 12, 24, 36.
+const FRACTIONS=[{n:1,d:4,label:'¼ more'},{n:1,d:3,label:'⅓ more'},
+ {n:1,d:2,label:'½ more'},{n:2,d:3,label:'⅔ more'},
+ {n:1,d:1,label:'Double (100% more)'}];
+const chosenFraction=()=>FRACTIONS.find(f=>`${f.n}/${f.d}`===s.increaseFraction)||FRACTIONS[2];
+const fullPoints=index=>s.scoring==='ascending'?12+index*12*chosenFraction().n/chosenFraction().d:12;
+const factor=index=>fullPoints(index)/(s.count-1);
+const posPoints=(rank,index)=>fullPoints(index)*(s.count-1-rank)/(s.count-1);
+const formatPoints=n=>Number(n.toFixed(5)).toLocaleString('en-US',{maximumFractionDigits:2});
+// The game's fixed integer budget is the rounded total of its normal placements.
+const gameBudget=index=>Math.round(fullPoints(index)*s.count/2);
+// Largest-remainder allocation. It preserves the same INTEGER budget for any result.
+// Mathematically exact equal points for tied players cannot always coexist with
+// integer-only points and an invariant total (e.g. splitting 25 points in two).
+// In such cases players tied for position can differ by at most one point.
+function integerAllocation(ideal,budget){
+ const result=ideal.map(x=>Math.floor(x+1e-9));
+ let remaining=budget-result.reduce((a,b)=>a+b,0);
+ const order=ideal.map((x,i)=>({i,frac:x-Math.floor(x+1e-9)}))
+  .sort((a,b)=>b.frac-a.frac||a.i-b.i).map(x=>x.i);
+ let k=0;
+ while(remaining>0){result[order[k++%order.length]]++;remaining--}
+ while(remaining<0){const id=order[(order.length-1-(((-remaining)-1)%order.length))];if(result[id]>0){result[id]--;remaining++}else break}
+ return result;
+}
 function placementPoints(ties,index){
- const output=[];let start=0;
+ const ideal=[];let start=0;
  for(let i=1;i<=s.count;i++){
   if(i<s.count&&(ties||[]).includes(i))continue;
   const mean=Array.from({length:i-start},(_,j)=>posPoints(start+j,index)).reduce((a,b)=>a+b,0)/(i-start);
-  for(let j=start;j<i;j++)output[j]=mean;
+  for(let j=start;j<i;j++)ideal[j]=mean;
   start=i;
  }
- return output;
+ return integerAllocation(ideal,gameBudget(index));
 }
 function placementLabels(ties){
  const labels=[];let start=0;
@@ -35,22 +57,42 @@ function placementLabels(ties){
  return labels;
 }
 
-const gameMode=g=>g?.mode==='team'&&s.count===4?'team':(g?.mode==='team'||g?.mode==='duels')&&s.count===3?'roundrobin':g?.mode==='duels'&&s.count===4?'pairduels':'ranking';
-const fullPoints=index=>(s.count-1)*factor(index);
+const gameMode=g=>{
+ if(!['team','duels'].includes(g?.mode))return 'ranking';
+ if(s.count===2)return 'ranking';
+ if(s.count===3)return 'roundrobin';
+ if(s.bracket==='bracket')return 'bracket';
+ if(s.bracket==='roundrobin')return 'roundrobin';
+ return g.mode==='team'?'team':'pairduels';
+};
+// Allocate 4/3/2/1 ranks by average of occupied place rewards in a draw.
+// This also handles a cycle in which everyone finishes with the same match-win total.
+function pointsFromWins(counts,index){
+ const ids=s.players.map(p=>p.id), sorted=[...ids].sort((a,b)=>counts[b]-counts[a]);
+ const ideal=[];let i=0;
+ while(i<sorted.length){let j=i+1;while(j<sorted.length&&counts[sorted[j]]===counts[sorted[i]])j++;
+  const avg=Array.from({length:j-i},(_,k)=>posPoints(i+k,index)).reduce((a,b)=>a+b,0)/(j-i);
+  for(let k=i;k<j;k++)ideal[k]=avg;i=j;
+ }
+ const alloc=integerAllocation(ideal,gameBudget(index));
+ const points=blankPoints();sorted.forEach((id,j)=>points[id]=alloc[j]);
+ return {points,ranking:sorted,winners:sorted.filter(id=>counts[id]===counts[sorted[0]])};
+}
 const blankPoints=()=>Object.fromEntries(s.players.map(p=>[p.id,0]));
 function seededMatch(){
  const g=game(s.sequence[s.rounds.length]),mode=gameMode(g);
  if(mode==='ranking')return {mode};
  const ids=shuffle(s.players.map(p=>p.id));
  if(mode==='team')return {mode,teams:[ids.slice(0,2),ids.slice(2,4)],winner:null};
- if(mode==='roundrobin')return {mode,pairs:[[ids[0],ids[1]],[ids[0],ids[2]],[ids[1],ids[2]]],winners:[]};
+ if(mode==='roundrobin')return {mode,pairs:ids.flatMap((id,i)=>ids.slice(i+1).map(other=>[id,other])),winners:[]};
+ if(mode==='bracket')return {mode,pairs:[[ids[0],ids[1]],[ids[2],ids[3]]],winners:[],finalWinner:null,thirdWinner:null};
  return {mode,pairs:[[ids[0],ids[1]],[ids[2],ids[3]]],winners:[]};
 }
 function ensureMatch(){if(!s.match||s.match.gameId!==s.sequence[s.rounds.length]||s.match.mode!==gameMode(game(s.sequence[s.rounds.length]))){s.match={...seededMatch(),gameId:s.sequence[s.rounds.length]};save()}return s.match}
 
 const totals=()=>{const out=blankPoints();s.rounds.forEach((r,i)=>{
  if(r.points){Object.entries(r.points).forEach(([id,v])=>{if(id in out)out[id]+=v})}
- else if(r.ranking){r.ranking.forEach((id,rank)=>{if(id in out)out[id]+=posPoints(rank,i)})}
+ else if(r.ranking){r.ranking.forEach((id,rank)=>{if(id in out)out[id]+=placementPoints([],i)[rank]})}
 });return out};
 const leaders=()=>{const pts=totals();return [...s.players].sort((a,b)=>pts[b.id]-pts[a.id]||a.id.localeCompare(b.id));};
 const img=(g,cl='')=>`<img class="${cl}" src="${encodeURI(g?.icon||'')}" alt="${esc(g?.name||'Game')}" onerror="this.onerror=null;this.src='icons/placeholder.svg'">`;
@@ -65,7 +107,26 @@ function home(){shell(`<section class="surface"><div class="hero"><div class="ey
 function playersScreen(){const p=s.players[s.playerStep];const used=new Set(s.players.filter((x,i)=>i!==s.playerStep&&(i<s.playerStep||Boolean(x.name.trim()))).map(x=>x.color));shell(`<section class="surface">${steps(0)}<div class="section-head"><div><div class="eyebrow">Set up your team</div><h2>Players</h2></div><span class="chip">${s.playerStep+1}/${s.count}</span></div><label class="formlabel">Number of players</label><div class="choices">${[2,3,4].map(n=>`<button class="choice ${s.count===n?'active':''}" data-count="${n}">${n} players</button>`).join('')}</div><div class="players-summary">${s.players.map((x,i)=>`<div class="player-pill">${circle(x)} ${esc(x.name||'Player '+(i+1))}</div>`).join('')}</div><hr class="divider"><div class="eyebrow">Player ${s.playerStep+1}</div><h2>Your profile</h2><label class="formlabel" for="player-name">Name</label><input class="input" id="player-name" maxlength="24" placeholder="Enter player name" value="${esc(p.name)}"><div style="height:22px"></div><div class="formlabel">Choose a color</div><div class="colors">${COLORS.map((c,i)=>`<button title="${used.has(i)?'Already chosen by another player':'Color '+(i+1)}" aria-label="Choose color ${i+1}" aria-pressed="${p.color===i}" data-color="${i}" ${used.has(i)?'disabled':''} class="colorbtn ${p.color===i?'active':''} ${used.has(i)?'taken':''}" style="background:${c}">${used.has(i)?'×':p.color===i?'✓':''}</button>`).join('')}</div><div class="buttonrow">${btn('← Back',s.playerStep?'previous-player':'home','secondary')}${btn(s.playerStep===s.count-1?'Choose games →':'Next player →','next-player','flex')}</div></section>`,'SETUP')}
 function gamesScreen(){const available=G.filter(g=>g.players.includes(s.count));const validIds=available.map(g=>g.id);const all=validIds.length>0&&validIds.every(id=>s.selected.includes(id));shell(`<section class="surface">${steps(1)}<div class="section-head"><div><div class="eyebrow">Choose your lineup</div><h2>Select games</h2></div><span class="chip">${s.selected.length} selected</span></div><p class="small">Only sports supporting ${s.count} players can be selected. Colored covers are selected; unavailable games have a red ×.</p><div class="game-grid">${G.map(g=>{const valid=g.players.includes(s.count),selected=s.selected.includes(g.id);return `<button class="game-option ${selected?'selected':''} ${valid?'':'unavailable'}" data-game="${esc(g.id)}" ${valid?'':'disabled'} aria-pressed="${selected}"><div class="game-img-wrap">${img(g)}${!valid?'<span class="x-overlay">×</span>':selected?'<span class="check-overlay">✓</span>':''}</div><div class="game-label">${esc(g.name)}</div></button>`}).join('')}</div><div class="buttonrow">${btn(all?'Deselect all':'Select all available','select-all','secondary flex')}${btn('← Players','back-players','ghost')}${btn('Next →','to-rules','flex')}</div>${s.selected.length?'':'<p class="notice">Select at least one game to continue.</p>'}</section>`,'SETUP')}
 function option(name,val,heading,sub,current){return `<label class="option-block"><input type="radio" name="${name}" value="${val}" ${current===val?'checked':''}><span class="option-card"><span class="radioicon"></span><span><span class="option-title">${heading}</span><div class="option-sub">${sub}</div></span></span></label>`}
-function rulesScreen(){shell(`<section class="surface">${steps(2)}<div class="eyebrow">Almost ready</div><h2>Tournament rules</h2><div class="subhead">Game order</div>${option('order','random','Random','Automatically shuffle all selected games.',s.order)}${option('order','manual','Manual','Use the arrows to choose the exact sequence.',s.order)}${s.order==='manual'?`<div class="order-list">${s.selected.map((id,i)=>`<div class="order-row">${img(game(id))}<div class="name">${i+1}. ${esc(game(id)?.name||id)}</div><button data-move="${i}:-1" ${i===0?'disabled':''} aria-label="Move up">↑</button><button data-move="${i}:1" ${i===s.selected.length-1?'disabled':''} aria-label="Move down">↓</button></div>`).join('')}</div>`:''}<div class="subhead">Scoring system</div>${option('scoring','fixed','Fixed points',`${s.count} players: ${Array.from({length:s.count},(_,i)=>s.count-i-1).join(' / ')} points in every game.`,s.scoring)}${option('scoring','ascending','Ascending points','Game 1 ×1, Game 2 ×2, Game 3 ×3, etc. Points scale by finishing position.',s.scoring)}<div class="buttonrow" style="margin-top:23px">${btn('← Games','back-games','secondary')}${btn('▶ Start tournament','start','flex')}</div></section>`,'SETUP')}
+function rulesScreen(){
+ const selectedModes=s.selected.filter(id=>['team','duels'].includes(game(id)?.mode)).length;
+ const fractionIndex=Math.max(0,FRACTIONS.findIndex(f=>`${f.n}/${f.d}`===s.increaseFraction));
+ const f=chosenFraction();
+ shell(`<section class="surface">${steps(2)}<div class="eyebrow">Almost ready</div><h2>Tournament settings</h2>
+ <div class="subhead">Game order</div>
+ ${option('order','random','Random','Automatically shuffle all selected games.',s.order)}
+ ${option('order','manual','Manual','Choose the exact sequence yourself.',s.order)}
+ ${s.order==='manual'?`<div class="order-list">${s.selected.map((id,i)=>`<div class="order-row">${img(game(id))}<div class="name">${i+1}. ${esc(game(id)?.name||id)}</div><button data-move="${i}:-1" ${i===0?'disabled':''} aria-label="Move up">↑</button><button data-move="${i}:1" ${i===s.selected.length-1?'disabled':''} aria-label="Move down">↓</button></div>`).join('')}</div>`:''}
+ <div class="subhead">Scoring system</div>
+ ${option('scoring','fixed','Fixed points','12 winner points for every game; other positions get proportional integer points.',s.scoring)}
+ ${option('scoring','ascending','Ascending points','First game is always 12 winner points; select how much each next game adds.',s.scoring)}
+ ${s.scoring==='ascending'?`<div class="rule-fields"><div><label class="formlabel" for="increase-factor">Increase per game</label><input id="increase-factor" class="input" type="range" min="0" max="4" step="1" value="${fractionIndex}" aria-label="Increase fraction per game"><div class="small"><strong id="factor-value">${f.label}</strong> · +${12*f.n/f.d} winner points each game</div></div></div><p class="small" id="points-preview">Winner points: ${[0,1,2,3].map(i=>formatPoints(12+i*12*f.n/f.d)).join(' → ')}. The increase is linear, not compounded. All awarded points are whole numbers.</p>`:''}
+ <div class="subhead">Match format</div><p class="small">Applies to head-to-head sports. Sports with one shared ranking, such as Bowling or Mario Kart, always use normal finishing positions.</p>
+ ${option('bracket','single','Single match / paired duels','With 4 players: Tennis, Volleyball and Football use 2v2 teams; other duel sports play two separate 1v1 matches.',s.bracket)}
+ ${option('bracket','bracket','Placement bracket','With 4 players: two semifinals, winners’ final and losers’ match to determine places 1–4.',s.bracket)}
+ ${option('bracket','roundrobin','Everyone vs everyone','With 4 players: six 1v1 matches. Rank players by wins; ties share averaged placement points.',s.bracket)}
+ <p class="small">With 3 players: three 1v1 games (each player faces both others), regardless of the selected match format. With 2 players: one 1v1 match.</p>
+ <div class="buttonrow" style="margin-top:23px">${btn('← Games','back-games','secondary')}${btn('▶ Start tournament','start','flex')}</div></section>`,'SETUP');
+}
 function tracker(){
  const max=s.sequence.length,visible=Math.min(s.rounds.length+1,max);
  return `<div class="between"><div class="subhead" style="margin:0">Game history</div><span class="muted small">${s.rounds.length} / ${max} completed</span></div><div class="tracker">${s.sequence.slice(0,visible).map((id,i)=>{
@@ -126,27 +187,28 @@ function singleMatchButtons(pair,chosen,kind,index){
  const p=player(id);return `<button class="match-choice ${chosen===id?'chosen':''}" data-match="${index}" data-winner="${esc(id)}" ${chosen&&chosen!==id?'':' '}>${circle(p)} ${esc(p?.name)} ${chosen===id?'✓':''}</button>`;
  }).join('')}</div></div>`;
 }
+function bracketFinalPair(m){return m.winners[0]&&m.winners[1]?[m.winners[0],m.winners[1]]:null}
+function bracketThirdPair(m){return m.winners[0]&&m.winners[1]?m.pairs.map((pair,i)=>pair.find(id=>id!==m.winners[i])):null}
 function specialInput(m,idx){
- const mult=factor(idx),max=fullPoints(idx);
- if(m.mode==='team'){
- return `<div class="mode-hint">Random teams · Choose the winning team. Both winners earn <strong>${max} points</strong>; both losing players get 0.</div>
- <div class="team-options">${m.teams.map((team,i)=>`<button class="team-choice ${m.winner===i?'chosen':''}" data-team="${i}"><span>TEAM ${i+1}</span><div>${team.map(id=>`<span class="team-member">${circle(player(id))}${esc(player(id)?.name)}</span>`).join('')}</div>${m.winner===i?'✓ Winners':''}</button>`).join('')}</div>`;
- }
- if(m.mode==='roundrobin'){
- return `<div class="mode-hint">Everyone plays everyone once (three 1v1 matches). Record each winner. Ranking is based on match wins: 2 / 1 / 0 wins earn ${2*mult} / ${mult} / 0 points. If all players win once, everyone gets ${mult} point${mult===1?'':'s'}.</div>
- ${m.pairs.map((pair,i)=>singleMatchButtons(pair,m.winners[i],`Match ${i+1}`,i)).join('')}`;
- }
- if(m.mode==='pairduels'){
- return `<div class="mode-hint">Two separate random 1v1 matches, not teams. Select one winner from each match. Both winners independently receive <strong>${max} points</strong>, both losers 0. No final.</div>
- ${m.pairs.map((pair,i)=>singleMatchButtons(pair,m.winners[i],`Match ${i+1}`,i)).join('')}`;
+ const max=fullPoints(idx),mult=factor(idx);
+ if(m.mode==='team')return `<div class="mode-hint">Random 2v2 teams. Both players on the winning team earn <strong>${formatPoints(max)}</strong> points, both opponents earn 0.</div><div class="team-options">${m.teams.map((team,i)=>`<button class="team-choice ${m.winner===i?'chosen':''}" data-team="${i}"><span>TEAM ${i+1}</span><div>${team.map(id=>`<span class="team-member">${circle(player(id))}${esc(player(id)?.name)}</span>`).join('')}</div>${m.winner===i?'✓ Winners':''}</button>`).join('')}</div>`;
+ if(m.mode==='roundrobin')return `<div class="mode-hint">Everyone vs everyone · ${m.pairs.length} individual matches. Ranking is determined by match wins, with equal win counts sharing placement points.</div>${m.pairs.map((pair,i)=>singleMatchButtons(pair,m.winners[i],`Match ${i+1}`,i)).join('')}`;
+ if(m.mode==='pairduels')return `<div class="mode-hint">Two independent random 1v1 matches. Each winner earns <strong>${formatPoints(max)}</strong> points; each loser gets 0. No final.</div>${m.pairs.map((pair,i)=>singleMatchButtons(pair,m.winners[i],`Match ${i+1}`,i)).join('')}`;
+ if(m.mode==='bracket'){
+  const finalPair=bracketFinalPair(m),thirdPair=bracketThirdPair(m);
+  return `<div class="mode-hint">Placement bracket · Two semifinals, a winners’ final, and a losers’ match. Places 1–4 receive ${placementPoints([],idx).join(' / ')} points.</div>
+  ${m.pairs.map((pair,i)=>singleMatchButtons(pair,m.winners[i],`Semifinal ${i+1}`,i)).join('')}
+  ${finalPair?singleMatchButtons(finalPair,m.finalWinner,'Final · 1st / 2nd',2):'<p class="small">Finish both semifinals to unlock the finals.</p>'}
+  ${thirdPair?singleMatchButtons(thirdPair,m.thirdWinner,'3rd-place match',3):''}`;
  }
  return '';
 }
-function canFinish(m){return m.mode==='ranking'?s.picks.length===s.count-1:m.mode==='team'?m.winner!==null:m.mode==='roundrobin'?m.pairs.every((_,i)=>Boolean(m.winners[i])):m.mode==='pairduels'?m.pairs.every((_,i)=>Boolean(m.winners[i])):false}
+function canFinish(m){return m.mode==='ranking'?s.picks.length===s.count-1:m.mode==='team'?m.winner!==null:m.mode==='roundrobin'||m.mode==='pairduels'?m.pairs.every((_,i)=>Boolean(m.winners[i])):m.mode==='bracket'?Boolean(m.winners[0]&&m.winners[1]&&m.finalWinner&&m.thirdWinner):false}
+
 function activeScreen(){
  const idx=s.rounds.length;if(idx>=s.sequence.length){finishScreen();return}
  const g=game(s.sequence[idx]),m=ensureMatch(),base=fullPoints(idx);
- const title=m.mode==='ranking'?'Enter finishing positions':m.mode==='team'?'Choose the winning team':m.mode==='roundrobin'?'Enter match winners':'Choose the two match winners';
+ const title=m.mode==='ranking'?'Enter finishing positions':m.mode==='team'?'Choose the winning team':m.mode==='roundrobin'?'Enter match winners':m.mode==='bracket'?'Enter bracket results':'Choose the two match winners';
  shell(`<section class="surface">${tracker()}<div class="olympiad-open">${btn('▦ Full tournament scoreboard','olympiad','secondary full')}</div><hr class="divider">${leaderboard()}<hr class="divider">
  <div class="between"><div class="eyebrow">NOW PLAYING · GAME ${idx+1} OF ${s.sequence.length}</div><span class="chip">ROUND ${idx+1}</span></div>
  <div class="current-game"><span class="now-playing-marker">NOW PLAYING</span>${img(g)}<div><div class="muted small">CURRENT GAME</div><h2>${esc(g?.name||'Game')}</h2><div class="points-callout">${base} POINT${base===1?'':'S'}</div></div></div>
@@ -176,22 +238,24 @@ function finishGame(){
   ranking=[...s.picks,last.id];
   const shares=placementPoints(s.ties||[],idx);
   ranking.forEach((id,i)=>pts[id]=shares[i]);
-  const best=Math.max(...Object.values(pts));
-  winners=ranking.filter(id=>Math.abs(pts[id]-best)<1e-9);
+  // Winner status follows the shared rank, not rounding of integer point splits.
+  const rankLabels=placementLabels(s.ties||[]);
+  winners=ranking.filter((id,i)=>rankLabels[i].rank===1);
  } else if(m.mode==='team'){
   winners=[...m.teams[m.winner]];winners.forEach(id=>pts[id]=fullPoints(idx));
  } else if(m.mode==='roundrobin'){
   const winCount=Object.fromEntries(s.players.map(p=>[p.id,0]));
   m.winners.forEach(id=>winCount[id]++);
-  // Three games imply either 2/1/0 or 1/1/1 wins.
-  // A 1/1/1 tie shares the three placement rewards evenly (1 per player).
-  Object.keys(pts).forEach(id=>pts[id]=winCount[id]*factor(idx));
-  const high=Math.max(...Object.values(winCount));
-  winners=s.players.filter(p=>winCount[p.id]===high).map(p=>p.id);
-  ranking=s.players.map(p=>p.id).sort((a,b)=>winCount[b]-winCount[a]);
+  const result=pointsFromWins(winCount,idx);
+  Object.assign(pts,result.points);ranking=result.ranking;winners=result.winners;
  } else if(m.mode==='pairduels'){
   winners=[...m.winners];
   winners.forEach(id=>pts[id]=fullPoints(idx));
+ } else if(m.mode==='bracket'){
+  const finalist=m.winners.find(id=>id!==m.finalWinner);
+  const fourth=bracketThirdPair(m).find(id=>id!==m.thirdWinner);
+  ranking=[m.finalWinner,finalist,m.thirdWinner,fourth];winners=[m.finalWinner];
+  const shares=placementPoints([],idx);ranking.forEach((id,i)=>pts[id]=shares[i]);
  }
  s.rounds.push({mode:m.mode,ranking,winners,points:pts,ties:m.mode==='ranking'?[...(s.ties||[])]:[],details:JSON.parse(JSON.stringify(m))});
  s.picks=[];s.ties=[];s.match=null;
@@ -210,8 +274,17 @@ function undo(){
  const last=s.rounds.pop();s.picks=last.mode==='ranking'?last.ranking.slice(0,s.count-1):[];s.ties=last.ties||[];
  s.match=last.details||null;s.screen='playing';render();
 }
-$('app').addEventListener('input',e=>{if(e.target.id==='player-name'){s.players[s.playerStep].name=e.target.value;save()}});
-$('app').addEventListener('change',e=>{const t=e.target;if(t.name==='order'||t.name==='scoring'){s[t.name]=t.value;render()}});
+$('app').addEventListener('input',e=>{
+ if(e.target.id==='player-name'){s.players[s.playerStep].name=e.target.value;save()}
+ if(e.target.id==='increase-factor'){
+  const f=FRACTIONS[Number(e.target.value)]||FRACTIONS[2];
+  s.increaseFraction=`${f.n}/${f.d}`;save();
+  const label=$('factor-value'),preview=$('points-preview');
+  if(label)label.textContent=`${f.label} · +${12*f.n/f.d} winner points each game`;
+  if(preview)preview.textContent=`Winner points: ${[0,1,2,3].map(i=>formatPoints(12+i*12*f.n/f.d)).join(' → ')}. The increase is linear, not compounded. All awarded points are whole numbers.`;
+ }
+});
+$('app').addEventListener('change',e=>{const t=e.target;if(t.name==='order'||t.name==='scoring'||t.name==='bracket'){s[t.name]=t.value;render()}});
 $('app').addEventListener('click',e=>{if(e.target.matches('.history-modal-backdrop')){document.getElementById('history-detail-modal')?.remove();return}const target=e.target.closest('button');if(!target||target.disabled)return;
 if(target.hasAttribute('data-dismiss-history')){document.getElementById('history-detail-modal')?.remove();return}
 if(target.dataset.tournament!==undefined){const h=s.history[Number(target.dataset.tournament)];if(h)showOlympiad(h.scoreboard,`${h.date} · ${h.games} games`);return}
@@ -224,6 +297,11 @@ if(target.dataset.match!==undefined){
  const m=ensureMatch(),i=Number(target.dataset.match),id=target.dataset.winner;
  if(m.mode==='roundrobin'&&m.pairs[i]?.includes(id)){m.winners[i]=id;render();return}
  if(m.mode==='pairduels'&&m.pairs[i]?.includes(id)){m.winners[i]=id;render();return}
+ if(m.mode==='bracket'){
+  if(i<2&&m.pairs[i]?.includes(id)){m.winners[i]=id;m.finalWinner=null;m.thirdWinner=null;render();return}
+  if(i===2&&bracketFinalPair(m)?.includes(id)){m.finalWinner=id;render();return}
+  if(i===3&&bracketThirdPair(m)?.includes(id)){m.thirdWinner=id;render();return}
+ }
  return;
 }
 if(target.dataset.tie!==undefined){const i=Number(target.dataset.tie);if(i>0&&i<s.count&&(s.picks[i]||i===s.count-1&&s.picks.length===s.count-1)){s.ties=s.ties||[];s.ties=s.ties.includes(i)?s.ties.filter(x=>x!==i):[...s.ties,i];render()}return}

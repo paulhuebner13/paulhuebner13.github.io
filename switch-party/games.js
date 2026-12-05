@@ -12,7 +12,10 @@ window.SWITCH_GAMES = [
   {id:'power-cruising',name:'Power Cruising',players:[2,3,4],icon:'icons/Power Cruising.png'},
   {id:'prop-plane',name:'Prop Plane',players:[2,3,4],icon:'icons/Prop Plane.png'},
   {id:'volleyball',name:'Volleyball',players:[2,3,4],mode:'team',icon:'icons/Volleyball.png'},
-  {id:'mario-kart',name:'Mario Kart',players:[2,3,4],icon:'icons/Mario Kart.png'}
+  {id:'mario-kart',name:'Mario Kart',players:[2,3,4],icon:'icons/Mario Kart.png'},
+  {id:'badminton',name:'Badminton',players:[2,3,4],mode:'duels',icon:'icons/Badminton.png'},
+  {id:'football',name:'Football',players:[2,3,4],mode:'team',icon:'icons/Football.png'},
+  {id:'chambara',name:'Chambara',players:[2,3,4],mode:'duels',icon:'icons/Chambara.png'}
 ];
 /* Tennis and Volleyball: three players play three 1v1 round-robin matches; four players play 2v2 teams.
    Table Tennis, Boxing and Thumb Wrestling:
