@@ -2,11 +2,36 @@
 const $=id=>document.getElementById(id), G=window.SWITCH_GAMES||[];
 const COLORS=['#F18A9C','#F3B369','#F4D65F','#79D9A0','#62CDDA','#7EA9F5','#B28AF2','#E888C9'];
 const KEY='switch-party-tournament-v1';
+const PREF_KEY='switch-party-game-settings-v1';
 const makePlayers=n=>Array.from({length:n},(_,i)=>({id:'p'+i,name:'',color:i%COLORS.length}));
-const defaults=()=>({screen:'home',count:2,playerStep:0,players:makePlayers(2),selected:[],order:'random',scoring:'fixed',bracket:'single',startPoints:12,stepPoints:null,increaseFraction:'1/2',sequence:[],rounds:[],picks:[],ties:[],match:null,history:[]});
+const defaults=()=>({editingGame:null,screen:'home',count:2,playerStep:0,players:makePlayers(2),selected:[],order:'random',scoring:'fixed',bracket:'single',startPoints:12,stepPoints:null,increaseFraction:'1/2',sequence:[],rounds:[],picks:[],ties:[],match:null,history:[]});
 let s=defaults();
 try{const raw=JSON.parse(localStorage.getItem(KEY));if(raw&&typeof raw==='object'&&Array.isArray(raw.players)&&Array.isArray(raw.history))s={...defaults(),...raw};}catch{}
 const save=()=>{try{localStorage.setItem(KEY,JSON.stringify(s))}catch(e){console.warn('Cannot save local data',e)}};
+// Game options persist separately from tournaments, across starting new olympiads.
+let gameSettings={};
+try{const stored=JSON.parse(localStorage.getItem(PREF_KEY));if(stored&&typeof stored==='object'&&!Array.isArray(stored))gameSettings=stored;}catch{}
+const defaultPlayMode=g=>g?.mode==='team'?'2v2':g?.mode==='duels'?'1v1':'all';
+const playMode=id=>['1v1','2v2','all'].includes(gameSettings[id]?.mode)?gameSettings[id].mode:defaultPlayMode(game(id));
+const gameTiming=id=>['early','middle','late'].includes(gameSettings[id]?.timing)?gameSettings[id].timing:'middle';
+const allowedModes=()=>s.count===4?['1v1','2v2','all']:['1v1','all'];
+const effectiveMode=g=>playMode(g.id)==='2v2'&&s.count!==4?'1v1':playMode(g.id);
+function saveGameSettings(){try{localStorage.setItem(PREF_KEY,JSON.stringify(gameSettings))}catch(e){console.warn('Could not save game preferences',e)}}
+// A broad Gaussian weighting: preferences nudge the ordering but never fix positions.
+function weightedOrder(ids){
+ const pool=[...ids],ordered=[],len=pool.length;
+ const centers={early:0.14,middle:0.5,late:0.86},sigma=0.29;
+ for(let slot=0;slot<len;slot++){
+  const pos=len<=1?0.5:slot/(len-1);
+  const weights=pool.map(id=>0.10+Math.exp(-0.5*((pos-centers[gameTiming(id)])/sigma)**2));
+  let r=Math.random()*weights.reduce((a,b)=>a+b,0);
+  let ix=weights.findIndex(w=>(r-=w)<=0);
+  if(ix<0)ix=pool.length-1;
+  ordered.push(pool.splice(ix,1)[0]);
+ }
+ return ordered;
+}
+
 const esc=x=>String(x??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const hexFor=id=>COLORS[s.players.find(p=>p.id===id)?.color??0];
 const player=id=>s.players.find(p=>p.id===id);
@@ -58,12 +83,14 @@ function placementLabels(ties){
 }
 
 const gameMode=g=>{
- if(!['team','duels'].includes(g?.mode))return 'ranking';
- if(s.count===2)return 'ranking';
+ if(!g)return 'ranking';
+ const mode=effectiveMode(g);
+ if(mode==='all'||s.count===2)return 'ranking';
  if(s.count===3)return 'roundrobin';
+ if(mode==='2v2')return 'team';
  if(s.bracket==='bracket')return 'bracket';
  if(s.bracket==='roundrobin')return 'roundrobin';
- return g.mode==='team'?'team':'pairduels';
+ return 'pairduels';
 };
 // Allocate 4/3/2/1 ranks by average of occupied place rewards in a draw.
 // This also handles a cycle in which everyone finishes with the same match-win total.
@@ -105,10 +132,27 @@ function toHome(){s.screen='home';render()}
 function restart(){if(s.sequence.length&&s.screen==='playing'&&!confirm('Start a new tournament? Current progress will be replaced.'))return;s={...defaults(),history:s.history};s.screen='players';render()}
 function home(){shell(`<section class="surface"><div class="hero"><div class="eyebrow">Game night, sorted.</div><h1>One party.<br>One champion.</h1><p>Pick your players, choose your sports, and compete for the top of the table.</p></div><div class="buttonrow">${btn('＋ New tournament','new','full')}${s.sequence.length?btn('▶ Continue tournament','continue','secondary full'):''}${s.history.length?btn('⌛ Tournament history','history','ghost full'):''}</div></section>`,'HOME')}
 function playersScreen(){const p=s.players[s.playerStep];const used=new Set(s.players.filter((x,i)=>i!==s.playerStep&&(i<s.playerStep||Boolean(x.name.trim()))).map(x=>x.color));shell(`<section class="surface">${steps(0)}<div class="section-head"><div><div class="eyebrow">Set up your team</div><h2>Players</h2></div><span class="chip">${s.playerStep+1}/${s.count}</span></div><label class="formlabel">Number of players</label><div class="choices">${[2,3,4].map(n=>`<button class="choice ${s.count===n?'active':''}" data-count="${n}">${n} players</button>`).join('')}</div><div class="players-summary">${s.players.map((x,i)=>`<div class="player-pill">${circle(x)} ${esc(x.name||'Player '+(i+1))}</div>`).join('')}</div><hr class="divider"><div class="eyebrow">Player ${s.playerStep+1}</div><h2>Your profile</h2><label class="formlabel" for="player-name">Name</label><input class="input" id="player-name" maxlength="24" placeholder="Enter player name" value="${esc(p.name)}"><div style="height:22px"></div><div class="formlabel">Choose a color</div><div class="colors">${COLORS.map((c,i)=>`<button title="${used.has(i)?'Already chosen by another player':'Color '+(i+1)}" aria-label="Choose color ${i+1}" aria-pressed="${p.color===i}" data-color="${i}" ${used.has(i)?'disabled':''} class="colorbtn ${p.color===i?'active':''} ${used.has(i)?'taken':''}" style="background:${c}">${used.has(i)?'×':p.color===i?'✓':''}</button>`).join('')}</div><div class="buttonrow">${btn('← Back',s.playerStep?'previous-player':'home','secondary')}${btn(s.playerStep===s.count-1?'Choose games →':'Next player →','next-player','flex')}</div></section>`,'SETUP')}
-function gamesScreen(){const available=G.filter(g=>g.players.includes(s.count));const validIds=available.map(g=>g.id);const all=validIds.length>0&&validIds.every(id=>s.selected.includes(id));shell(`<section class="surface">${steps(1)}<div class="section-head"><div><div class="eyebrow">Choose your lineup</div><h2>Select games</h2></div><span class="chip">${s.selected.length} selected</span></div><p class="small">Only sports supporting ${s.count} players can be selected. Colored covers are selected; unavailable games have a red ×.</p><div class="game-grid">${G.map(g=>{const valid=g.players.includes(s.count),selected=s.selected.includes(g.id);return `<button class="game-option ${selected?'selected':''} ${valid?'':'unavailable'}" data-game="${esc(g.id)}" ${valid?'':'disabled'} aria-pressed="${selected}"><div class="game-img-wrap">${img(g)}${!valid?'<span class="x-overlay">×</span>':selected?'<span class="check-overlay">✓</span>':''}</div><div class="game-label">${esc(g.name)}</div></button>`}).join('')}</div><div class="buttonrow">${btn(all?'Deselect all':'Select all available','select-all','secondary flex')}${btn('← Players','back-players','ghost')}${btn('Next →','to-rules','flex')}</div>${s.selected.length?'':'<p class="notice">Select at least one game to continue.</p>'}</section>`,'SETUP')}
+function gamesScreen(){const available=G.filter(g=>g.players.includes(s.count));const validIds=available.map(g=>g.id);const all=validIds.length>0&&validIds.every(id=>s.selected.includes(id));shell(`<section class="surface">${steps(1)}<div class="section-head"><div><div class="eyebrow">Choose your lineup</div><h2>Select games</h2></div><span class="chip">${s.selected.length} selected</span></div><p class="small">Only sports supporting ${s.count} players can be selected. Colored covers are selected; unavailable games have a red ×.</p><div class="game-grid">${G.map(g=>{const valid=g.players.includes(s.count),selected=s.selected.includes(g.id);return `<div class="game-entry"><button class="game-option ${selected?'selected':''} ${valid?'':'unavailable'}" data-game="${esc(g.id)}" ${valid?'':'disabled'} aria-pressed="${selected}"><div class="game-img-wrap">${img(g)}${!valid?'<span class="x-overlay">×</span>':selected?'<span class="check-overlay">✓</span>':''}</div><div class="game-label">${esc(g.name)}</div></button></div>`}).join('')}</div><div class="buttonrow">${btn(all?'Deselect all':'Select all available','select-all','secondary flex')}${btn('⚙ Game settings','open-game-settings','ghost flex')}${btn('← Players','back-players','ghost')}${btn('Next →','to-rules','flex')}</div>${s.selected.length?'':'<p class="notice">Select at least one game to continue.</p>'}</section>`,'SETUP')}
+// All game preferences on ONE page: two complete lists, with inline segmented switches.
+// Settings save immediately, no per-game dialog and no Save button.
+function gameConfigScreen(){
+ const group=(id,field,items,current)=>`<div class="game-pref-segment" role="group" aria-label="${esc(game(id)?.name||id)} ${field==='mode'?'game mode':'preferred position'}">${items.map(o=>`<button type="button" class="game-pref-option ${o.value===current?'active':''}" data-config-${field}="${o.value}" data-config-id="${esc(id)}" aria-pressed="${o.value===current}">${o.label}</button>`).join('')}</div>`;
+ const modes=[{value:'1v1',label:'1 vs 1'},{value:'2v2',label:'2 vs 2'},{value:'all',label:'All vs all'}];
+ const timings=[{value:'early',label:'Beginning'},{value:'middle',label:'Middle'},{value:'late',label:'End'}];
+ const rows=(field,items,fn)=>G.map(g=>`<div class="game-pref-row"><span class="game-pref-name">${esc(g.name)}</span>${group(g.id,field,items,fn(g.id))}</div>`).join('');
+ shell(`<section class="surface">${steps(1)}<div class="section-head"><div><div class="eyebrow">Saved automatically</div><h2>Game settings</h2></div><span class="chip">${G.length} games</span></div>
+ <p class="small">Tap a choice to update it instantly. The highlighted option is the current setting. Preferences are saved for future tournaments.</p>
+ <div class="subhead">Game mode</div>
+ <p class="small">For 4 players, 1 vs 1 uses the selected tournament bracket; 2 vs 2 uses teams; All vs all uses one shared ranking. For 3 players, 1 vs 1 means three matches, everyone against everyone. 2 vs 2 applies only when you play with 4 people.</p>
+ <div class="game-pref-list">${rows('mode',modes,playMode)}</div>
+ <div class="subhead game-pref-section">Preferred position</div>
+ <p class="small">A gentle probability bias for random order, not a fixed spot. Manual order ignores it.</p>
+ <div class="game-pref-list">${rows('timing',timings,gameTiming)}</div>
+ <div class="buttonrow" style="margin-top:22px">${btn('↶ Restore all defaults','reset-game-settings','ghost flex')}${btn('← Back to games','back-game-settings','flex')}</div></section>`,'GAME SETTINGS');
+}
 function option(name,val,heading,sub,current){return `<label class="option-block"><input type="radio" name="${name}" value="${val}" ${current===val?'checked':''}><span class="option-card"><span class="radioicon"></span><span><span class="option-title">${heading}</span><div class="option-sub">${sub}</div></span></span></label>`}
 function rulesScreen(){
- const selectedModes=s.selected.filter(id=>['team','duels'].includes(game(id)?.mode)).length;
+ const selectedModes=s.selected.filter(id=>playMode(id)!=='all').length;
  const fractionIndex=Math.max(0,FRACTIONS.findIndex(f=>`${f.n}/${f.d}`===s.increaseFraction));
  const f=chosenFraction();
  shell(`<section class="surface">${steps(2)}<div class="eyebrow">Almost ready</div><h2>Tournament settings</h2>
@@ -120,11 +164,11 @@ function rulesScreen(){
  ${option('scoring','fixed','Fixed points','12 winner points for every game; other positions get proportional integer points.',s.scoring)}
  ${option('scoring','ascending','Ascending points','First game is always 12 winner points; select how much each next game adds.',s.scoring)}
  ${s.scoring==='ascending'?`<div class="rule-fields"><div><label class="formlabel" for="increase-factor">Increase per game</label><input id="increase-factor" class="input" type="range" min="0" max="4" step="1" value="${fractionIndex}" aria-label="Increase fraction per game"><div class="small"><strong id="factor-value">${f.label}</strong> · +${12*f.n/f.d} winner points each game</div></div></div><p class="small" id="points-preview">Winner points: ${[0,1,2,3].map(i=>formatPoints(12+i*12*f.n/f.d)).join(' → ')}. The increase is linear, not compounded. All awarded points are whole numbers.</p>`:''}
- <div class="subhead">Match format</div><p class="small">Applies to head-to-head sports. Sports with one shared ranking, such as Bowling or Mario Kart, always use normal finishing positions.</p>
- ${option('bracket','single','Single match / paired duels','With 4 players: Tennis, Volleyball and Football use 2v2 teams; other duel sports play two separate 1v1 matches.',s.bracket)}
+ <div class="subhead">Match format</div><p class="small">Applies to games configured as 1 vs 1. Configure game modes in Game settings on the selection screen. Games set to 2 vs 2 use teams; all vs all uses normal placements.</p>
+ ${option('bracket','single','Single match / paired duels','With 4 players: 2v2 games use teams, 1v1 games use two separate duels.',s.bracket)}
  ${option('bracket','bracket','Placement bracket','With 4 players: two semifinals, winners’ final and losers’ match to determine places 1–4.',s.bracket)}
  ${option('bracket','roundrobin','Everyone vs everyone','With 4 players: six 1v1 matches. Rank players by wins; ties share averaged placement points.',s.bracket)}
- <p class="small">With 3 players: three 1v1 games (each player faces both others), regardless of the selected match format. With 2 players: one 1v1 match.</p>
+ <p class="small">With 3 players: 1v1 games use three round-robin duels. With 2 players: one match. Games configured as all vs all use normal ranking.</p>
  <div class="buttonrow" style="margin-top:23px">${btn('← Games','back-games','secondary')}${btn('▶ Start tournament','start','flex')}</div></section>`,'SETUP');
 }
 function tracker(){
@@ -220,7 +264,7 @@ function activeScreen(){
 function roundWinners(r){return (r.winners||[r.ranking?.[0]]).filter(Boolean).map(id=>player(id)?.name).filter(Boolean)}
 function finishScreen(){const pts=totals(),list=leaders(),top=pts[list[0].id],champs=list.filter(p=>pts[p.id]===top);shell(`<section class="surface"><div class="champion"><div class="trophy">🏆</div><div class="eyebrow">Tournament completed</div><h1>${champs.length>1?'It’s a tie!':'Champion!'}</h1><div class="winnername">${champs.map(p=>esc(p.name)).join(' & ')}</div><p>${s.rounds.length} games played</p></div>${tracker()}<div class="olympiad-open">${btn('▦ Full tournament scoreboard','olympiad','secondary full')}</div><hr class="divider">${leaderboard()}<div class="subhead">Results by game</div>${s.rounds.map((r,i)=>`<div class="history-row"><div><strong>${i+1}. ${esc(game(s.sequence[i])?.name||'Game')}</strong><br><small>Winner${roundWinners(r).length>1?'s':''}: ${esc(roundWinners(r).join(' & '))}</small></div><span class="dot" style="background:${hexFor(r.winners?.[0]||r.ranking?.[0])}"></span></div>`).join('')}<div class="buttonrow" style="margin-top:22px">${btn('↶ Undo final game','undo','secondary flex')}${btn('＋ New tournament','new','flex')}${btn('⌂ Home','home','ghost flex')}</div></section>`,'FINISHED')}
 function historyScreen(){shell(`<section class="surface"><h2>Past tournaments</h2><p class="small">Tap a tournament to see all games and every player's points in one table.</p>${s.history.length?s.history.map((h,i)=>`<button type="button" class="history-row olympiad-history-entry" data-tournament="${i}"><span><strong>${esc((h.winners||[]).join(' & '))||'Tournament'}</strong><br><small>${esc(h.date)} · ${h.games} games · ${h.players?.length||h.players} players${h.status==='ended early'?' · ended early':''}</small></span><span aria-hidden="true">▦ ›</span></button>`).join(''):'<p>No completed tournaments archived yet.</p>'}<div class="buttonrow">${btn('← Home','home','secondary')}${btn('Clear history','clear-history','danger')}</div></section>`,'HISTORY')}
-function render(){if(s.screen==='home')home();else if(s.screen==='players')playersScreen();else if(s.screen==='games')gamesScreen();else if(s.screen==='rules')rulesScreen();else if(s.screen==='playing')activeScreen();else if(s.screen==='finished')finishScreen();else if(s.screen==='history')historyScreen();else toHome()}
+function render(){if(s.screen==='home')home();else if(s.screen==='players')playersScreen();else if(s.screen==='games')gamesScreen();else if(s.screen==='game-config')gameConfigScreen();else if(s.screen==='rules')rulesScreen();else if(s.screen==='playing')activeScreen();else if(s.screen==='finished')finishScreen();else if(s.screen==='history')historyScreen();else toHome()}
 function validNames(){const a=s.players.map(p=>p.name.trim());return a.every(Boolean)&&new Set(a.map(x=>x.toLocaleLowerCase())).size===a.length}
 function shuffle(a){for(let i=a.length-1;i>0;i--){const j=Math.floor(Math.random()*(i+1));[a[i],a[j]]=[a[j],a[i]]}return a}
 function archiveTournament(status){
@@ -290,6 +334,21 @@ if(target.hasAttribute('data-dismiss-history')){document.getElementById('history
 if(target.dataset.tournament!==undefined){const h=s.history[Number(target.dataset.tournament)];if(h)showOlympiad(h.scoreboard,`${h.date} · ${h.games} games`);return}
 if(target.dataset.count){const n=Number(target.dataset.count);s.count=n;s.players=makePlayers(n);s.playerStep=0;s.selected=[];render();return}
 if(target.dataset.color!==undefined){const color=Number(target.dataset.color);if(s.players.some((p,i)=>i!==s.playerStep&&(i<s.playerStep||Boolean(p.name.trim()))&&p.color===color))return;s.players[s.playerStep].color=color;render();return}
+if(target.dataset.configId&&(target.dataset.configMode||target.dataset.configTiming)){
+ const id=target.dataset.configId;
+ if(!game(id))return;
+ const field=target.dataset.configMode?'mode':'timing';
+ const value=target.dataset.configMode||target.dataset.configTiming;
+ if(!(field==='mode'?['1v1','2v2','all']:['early','middle','late']).includes(value))return;
+ gameSettings[id]={...gameSettings[id],[field]:value};saveGameSettings();
+ // Update only this segmented control: avoids losing scroll position on long lists.
+ const group=target.closest('.game-pref-segment');
+ if(group)group.querySelectorAll('button').forEach(button=>{
+   const active=(button.dataset.configMode||button.dataset.configTiming)===value;
+   button.classList.toggle('active',active);button.setAttribute('aria-pressed',String(active));
+ });
+ return;
+}
 if(target.dataset.game){const id=target.dataset.game;s.selected=s.selected.includes(id)?s.selected.filter(x=>x!==id):[...s.selected,id];render();return}
 if(target.dataset.move){const [i,d]=target.dataset.move.split(':').map(Number),j=i+d;if(j>=0&&j<s.selected.length){[s.selected[i],s.selected[j]]=[s.selected[j],s.selected[i]];render()}return}
 if(target.dataset.team!==undefined){const m=ensureMatch();if(m.mode==='team'){m.winner=Number(target.dataset.team);render()}return}
@@ -307,12 +366,12 @@ if(target.dataset.match!==undefined){
 if(target.dataset.tie!==undefined){const i=Number(target.dataset.tie);if(i>0&&i<s.count&&(s.picks[i]||i===s.count-1&&s.picks.length===s.count-1)){s.ties=s.ties||[];s.ties=s.ties.includes(i)?s.ties.filter(x=>x!==i):[...s.ties,i];render()}return}
 if(target.dataset.pick){if(s.picks.length<s.count-1&&!s.picks.includes(target.dataset.pick)){s.picks.push(target.dataset.pick);render()}return}
 if(target.dataset.unpick!==undefined){s.picks=s.picks.slice(0,Number(target.dataset.unpick));s.ties=(s.ties||[]).filter(i=>i<=s.picks.length);render();return}
-switch(target.dataset.action){case 'new':restart();break;case 'continue':s.screen=s.rounds.length===s.sequence.length?'finished':'playing';render();break;case 'history':s.screen='history';render();break;case 'home':toHome();break;case 'previous-player':s.playerStep=Math.max(0,s.playerStep-1);render();break;case 'next-player':{const p=s.players[s.playerStep];p.name=p.name.trim();if(!p.name)return alert('Enter a player name.');if(s.players.some((x,i)=>i!==s.playerStep&&x.name.trim().toLocaleLowerCase()===p.name.toLocaleLowerCase()))return alert('Please use unique player names.');if(s.playerStep<s.count-1){s.playerStep++;const used=new Set(s.players.slice(0,s.playerStep).map(x=>x.color));if(used.has(s.players[s.playerStep].color))s.players[s.playerStep].color=COLORS.findIndex((_,i)=>!used.has(i));}else if(validNames())s.screen='games';else return alert('Enter a name for every player.');render();break}
+switch(target.dataset.action){case 'open-game-settings':s.screen='game-config';render();break;case 'back-game-settings':s.screen='games';render();break;case 'reset-game-settings':if(confirm('Restore default modes and positions for all games?')){gameSettings={};saveGameSettings();render()}break;case 'new':restart();break;case 'continue':s.screen=s.rounds.length===s.sequence.length?'finished':'playing';render();break;case 'history':s.screen='history';render();break;case 'home':toHome();break;case 'previous-player':s.playerStep=Math.max(0,s.playerStep-1);render();break;case 'next-player':{const p=s.players[s.playerStep];p.name=p.name.trim();if(!p.name)return alert('Enter a player name.');if(s.players.some((x,i)=>i!==s.playerStep&&x.name.trim().toLocaleLowerCase()===p.name.toLocaleLowerCase()))return alert('Please use unique player names.');if(s.playerStep<s.count-1){s.playerStep++;const used=new Set(s.players.slice(0,s.playerStep).map(x=>x.color));if(used.has(s.players[s.playerStep].color))s.players[s.playerStep].color=COLORS.findIndex((_,i)=>!used.has(i));}else if(validNames())s.screen='games';else return alert('Enter a name for every player.');render();break}
 case 'back-players':s.screen='players';s.playerStep=s.count-1;render();break;
 case 'select-all':{const valid=G.filter(g=>g.players.includes(s.count)).map(g=>g.id);s.selected=valid.every(id=>s.selected.includes(id))?[]:valid;render();break}
 case 'to-rules':if(!s.selected.length)return alert('Select at least one game.');s.screen='rules';render();break;
 case 'back-games':s.screen='games';render();break;
-case 'start':if(!s.selected.length)return; s.sequence=s.order==='random'?shuffle([...s.selected]):[...s.selected];s.rounds=[];s.picks=[];s.ties=[];s.match=null;s.screen='playing';render();break;
+case 'start':if(!s.selected.length)return; s.sequence=s.order==='random'?weightedOrder(s.selected):[...s.selected];s.rounds=[];s.picks=[];s.ties=[];s.match=null;s.screen='playing';render();break;
 case 'olympiad':currentOlympiad();break;case 'end-tournament':endTournament();break;case 'reset-picks':s.picks=[];s.ties=[];render();break;case 'finish':finishGame();break;case 'undo':undo();break;
 case 'clear-history':if(confirm('Permanently remove the past tournament history?')){s.history=[];render()}break;default:break}
 });
